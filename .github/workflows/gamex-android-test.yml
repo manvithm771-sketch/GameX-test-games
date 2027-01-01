@@ -61,6 +61,8 @@ jobs:
       # Do not request the obsolete SDK package "tools"; modern runner images already
       # provide cmdline-tools, and the next step installs the exact required packages.
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
       - name: Install Android SDK
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
       - uses: gradle/actions/setup-gradle@v4

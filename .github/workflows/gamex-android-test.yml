@@ -102,6 +102,7 @@ jobs:
             sleep 12
             adb shell pidof com.gamex.tester
             adb logcat -d -t 4000 > emulator-logcat.txt
+            grep -q 'GAMEX_PAGE_LOADED' emulator-logcat.txt || { echo "::error::WebView did not report page load"; exit 1; }
             if grep -E -i 'FATAL EXCEPTION|AndroidRuntime:.*Exception' emulator-logcat.txt; then
               echo "::error::Fatal Android exception found"
               exit 1

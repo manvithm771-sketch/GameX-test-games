@@ -5,6 +5,8 @@ import android.os.Bundle;
 import android.webkit.WebChromeClient;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceError;
 import android.view.ViewGroup;
 import android.util.Log;
 
@@ -15,7 +17,14 @@ public class MainActivity extends Activity {
     webView = new WebView(this);
     webView.getSettings().setJavaScriptEnabled(true);
     webView.getSettings().setDomStorageEnabled(true);
-    webView.setWebViewClient(new WebViewClient());
+    webView.setWebViewClient(new WebViewClient() {
+      @Override public void onPageFinished(WebView view, String url) {
+        Log.i("GameXTest", "GAMEX_PAGE_LOADED " + url);
+      }
+      @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+        Log.e("GameXTest", "WEB_RESOURCE_ERROR " + error.getDescription());
+      }
+    });
     webView.setWebChromeClient(new WebChromeClient() {
       @Override public boolean onConsoleMessage(android.webkit.ConsoleMessage m) {
         Log.d("GameXWeb", m.message() + " at " + m.sourceId() + ":" + m.lineNumber());
@@ -26,7 +35,11 @@ public class MainActivity extends Activity {
     webView.loadUrl("file:///android_asset/game/index.html");
   }
   @Override protected void onDestroy() {
-    if (webView != null) { webView.loadUrl("about:blank"); webView.destroy(); webView = null; }
+    if (webView != null) {
+      webView.loadUrl("about:blank");
+      webView.destroy();
+      webView = null;
+    }
     super.onDestroy();
   }
 }

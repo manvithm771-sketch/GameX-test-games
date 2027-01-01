@@ -3,13 +3,13 @@ name: GameX Android Build and Test
 on:
   push:
     branches: [main]
-    paths: ['incoming/*.zip']
+    paths: ['incoming/**']
   workflow_dispatch:
     inputs:
       zip_path:
-        description: ZIP path inside incoming/
-        required: true
-        default: incoming/game.zip
+        description: Optional ZIP path inside incoming/. Leave blank to test extracted files in incoming/.
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -26,25 +26,34 @@ jobs:
       slug: ${{ steps.pick.outputs.slug }}
     steps:
       - uses: actions/checkout@v4
-      - name: Select exactly one upload
+      - name: Select game upload
         id: pick
         shell: bash
+        env:
+          REQUESTED_ZIP: ${{ inputs.zip_path }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            z="${{ inputs.zip_path }}"
-          else
+          z="$REQUESTED_ZIP"
+          if [ -z "$z" ] && [ "${{ github.event_name }}" = "push" ]; then
             z="$(git diff-tree --no-commit-id --name-only -r "${{ github.sha }}" | grep -E '^incoming/[^/]+[.]zip$' | head -n 1 || true)"
           fi
-          test -n "$z" && test -f "$z" || { echo "::error::No incoming ZIP found"; exit 1; }
-          n="$(find incoming -maxdepth 1 -type f -iname '*.zip' | wc -l)"
-          test "$n" -eq 1 || { echo "::error::Upload exactly one ZIP at a time (found $n)"; exit 1; }
-          echo "zip_path=$z" >> "$GITHUB_OUTPUT"
-          echo "slug=$(basename "$z" .zip | tr -cs 'A-Za-z0-9._-' '-')" >> "$GITHUB_OUTPUT"
+          if [ -n "$z" ]; then
+            test -f "$z" || { echo "::error::Requested ZIP does not exist: $z"; exit 1; }
+            n="$(find incoming -maxdepth 1 -type f -iname '*.zip' | wc -l)"
+            test "$n" -eq 1 || { echo "::error::Upload exactly one ZIP at a time (found $n)"; exit 1; }
+            echo "input_path=$z" >> "$GITHUB_OUTPUT"
+            echo "zip_path=$z" >> "$GITHUB_OUTPUT"
+            echo "slug=$(basename "$z" .zip | tr -cs 'A-Za-z0-9._-' '-')" >> "$GITHUB_OUTPUT"
+          else
+            test -f incoming/index.html || { echo "::error::No ZIP or extracted incoming/index.html found"; exit 1; }
+            echo "input_path=incoming" >> "$GITHUB_OUTPUT"
+            echo "zip_path=" >> "$GITHUB_OUTPUT"
+            echo "slug=block-burst" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Validate and extract game
-        run: python tools/prepare_game.py "${{ steps.pick.outputs.zip_path }}" android/app/src/main/assets/game
+      - name: Validate and stage game
+        run: python tools/prepare_game.py "${{ steps.pick.outputs.input_path }}" android/app/src/main/assets/game
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -64,7 +73,7 @@ jobs:
           cp android/app/build/outputs/apk/debug/app-debug.apk "output/${{ steps.pick.outputs.slug }}-debug.apk"
           cat > output/test-report.md <<'EOF'
           # GameX test report
-          - ZIP integrity and safe extraction: PASS
+          - Game file validation and staging: PASS
           - index.html entry point: PASS
           - Android APK build: PASS
           - Emulator installation and launch: pending

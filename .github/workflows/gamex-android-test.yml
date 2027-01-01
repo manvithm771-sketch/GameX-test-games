@@ -1,0 +1,137 @@
+name: GameX Android Build and Test
+
+on:
+  push:
+    branches: [main]
+    paths: ['incoming/*.zip']
+  workflow_dispatch:
+    inputs:
+      zip_path:
+        description: ZIP path inside incoming/
+        required: true
+        default: incoming/game.zip
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gamex-android-test
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      zip_path: ${{ steps.pick.outputs.zip_path }}
+      slug: ${{ steps.pick.outputs.slug }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select exactly one upload
+        id: pick
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            z="${{ inputs.zip_path }}"
+          else
+            z="$(git diff-tree --no-commit-id --name-only -r "${{ github.sha }}" | grep -E '^incoming/[^/]+[.]zip$' | head -n 1 || true)"
+          fi
+          test -n "$z" && test -f "$z" || { echo "::error::No incoming ZIP found"; exit 1; }
+          n="$(find incoming -maxdepth 1 -type f -iname '*.zip' | wc -l)"
+          test "$n" -eq 1 || { echo "::error::Upload exactly one ZIP at a time (found $n)"; exit 1; }
+          echo "zip_path=$z" >> "$GITHUB_OUTPUT"
+          echo "slug=$(basename "$z" .zip | tr -cs 'A-Za-z0-9._-' '-')" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate and extract game
+        run: python tools/prepare_game.py "${{ steps.pick.outputs.zip_path }}" android/app/src/main/assets/game
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build APK
+        run: gradle --no-daemon assembleDebug
+      - name: Stage APK and report
+        shell: bash
+        run: |
+          mkdir -p output
+          cp android/app/build/outputs/apk/debug/app-debug.apk "output/${{ steps.pick.outputs.slug }}-debug.apk"
+          cat > output/test-report.md <<'EOF'
+          # GameX test report
+          - ZIP integrity and safe extraction: PASS
+          - index.html entry point: PASS
+          - Android APK build: PASS
+          - Emulator installation and launch: pending
+          - Full gameplay and real-device performance: NOT TESTED
+          EOF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gamex-${{ steps.pick.outputs.slug }}-apk-and-report
+          path: output/
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gamex-apk-for-emulator
+          path: output/*.apk
+          retention-days: 1
+
+  emulator:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: gamex-apk-for-emulator
+          path: apk
+      - name: Install and launch on Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          profile: pixel_2
+          script: |
+            APK="$(find apk -name '*.apk' | head -n 1)"
+            adb install "$APK"
+            adb shell monkey -p com.gamex.tester 1
+            sleep 12
+            adb shell pidof com.gamex.tester
+            adb logcat -d -t 4000 > emulator-logcat.txt
+            if grep -E -i 'FATAL EXCEPTION|AndroidRuntime:.*Exception' emulator-logcat.txt; then
+              echo "::error::Fatal Android exception found"
+              exit 1
+            fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gamex-emulator-log
+          path: emulator-logcat.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+  cleanup:
+    needs: [build, emulator]
+    if: always() && needs.build.result == 'success' && needs.emulator.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Delete successfully tested ZIP
+        env:
+          ZIP_PATH: ${{ needs.build.outputs.zip_path }}
+        run: |
+          if [ -n "$ZIP_PATH" ] && [ -f "$ZIP_PATH" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git rm -- "$ZIP_PATH"
+            git commit -m "chore(test): remove successfully tested upload"
+            git push
+          fi
